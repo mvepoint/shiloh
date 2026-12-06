@@ -119,7 +119,9 @@ pub fn cursor(d: &[u8], group_id: u32, want: usize) -> Option<WinCursor> {
     let stride = w.div_ceil(32) * 4;
     let xor0 = hs + 8; // 2-entry palette
     let and0 = xor0 + stride * h;
-    let bit = |o: usize, x: usize, y: usize| -> Option<bool> { Some(bi.get(o + y * stride + x / 8)? >> (7 - x % 8) & 1 == 1) };
+    let bit = |o: usize, x: usize, y: usize| -> Option<bool> {
+        Some(bi.get(o + y * stride + x / 8)? >> (7 - x % 8) & 1 == 1)
+    };
     let (mut and, mut xor) = (Vec::with_capacity(w * h), Vec::with_capacity(w * h));
     for row in 0..h {
         let y = h - 1 - row; // bottom-up
@@ -131,17 +133,28 @@ pub fn cursor(d: &[u8], group_id: u32, want: usize) -> Option<WinCursor> {
     Some(WinCursor { width: w, height: h, hot, and, xor })
 }
 
-/// The string table of `XfilesT.dll` next to the HDB (file name matched case-insensitively); empty if absent.
-pub fn text_dll_strings(dir: &Path) -> HashMap<u32, String> {
+/// The string table of a DLL next to the HDB (file name matched case-insensitively); empty if absent.
+/// Disc images work: `io::read_dir` / `io::read` see the virtual game folder.
+pub fn dll_strings(dir: &Path, file_name: &str) -> HashMap<u32, String> {
     let Ok(rd) = crate::io::read_dir(dir) else { return HashMap::new() };
     for e in rd {
-        if e.name.eq_ignore_ascii_case("XfilesT.dll") {
+        if e.name.eq_ignore_ascii_case(file_name) {
             if let Some(t) = crate::io::read(&e.path).ok().and_then(|d| string_table(&d)) {
                 return t;
             }
         }
     }
     HashMap::new()
+}
+
+/// The string table of `XfilesT.dll` next to the HDB (file name matched case-insensitively); empty if absent.
+pub fn text_dll_strings(dir: &Path) -> HashMap<u32, String> {
+    dll_strings(dir, "XfilesT.dll")
+}
+
+/// The string table of `XfilesC.dll` (the credit-card strings). Empty if the DLL is not next to the game data.
+pub fn credit_dll_strings(dir: &Path) -> HashMap<u32, String> {
+    dll_strings(dir, "XfilesC.dll")
 }
 
 #[cfg(test)]
@@ -154,7 +167,8 @@ mod tests {
         }
         let t = super::text_dll_strings(&d);
         // the login's user name (compared by FNV-1a 64 so the game's text is not spelled out)
-        let fnv = |s: &str| s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+        let fnv =
+            |s: &str| s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
         assert_eq!(t.get(&937).map(|s| fnv(s)), Some(0x5d13_aa09_53d3_c454));
     }
 

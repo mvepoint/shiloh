@@ -14,8 +14,9 @@
 //! | Shift+Alt+F | 0x46: FPS counter (20 frame times, 1000 / avg) | drawn top-left (H2067) |
 //! | Shift+Alt+H | 0x48: hotspot overlay (likely) | F1's overlay (H2068) |
 //! | Shift+Alt+I | 0x49: a MessageBox with the current node and the four scores (Asta, Loss, Paranoia, XTrack) | a port-drawn box (H2066) |
+//! | Shift+Alt+J | 0x4a: the typewriter effect of on-screen text off | the location caption appears whole (H312) |
 //!
-//! Not done: Alt+L (an empty function), Shift+Alt+J (the Typist text effect off — not modelled).
+//! Not done: Alt+L (an empty function).
 use super::{fill, rect, Session, SCREEN_H, SCREEN_W};
 
 /// H2062: Alt+letter → the boolean Preference variable it flips, with its name (PREF_VARS, H189).
@@ -43,6 +44,9 @@ pub struct AltState {
     pub msgbox: Option<String>,
     /// H2067: the FPS counter (Shift+Alt+F) — the last frame times, ms
     pub fps: Option<Fps>,
+    /// Shift+Alt+J: the on-screen caption appears whole instead of typing itself out. Off by default
+    /// (the typewriter runs), which is how a new game starts.
+    pub typewriter_off: bool,
 }
 
 /// H2067: a ring of the last [`FPS_SAMPLES`] frame times.
@@ -95,6 +99,8 @@ pub enum AltOut {
     Hotspots(bool),
     /// H2066: the state box shows
     StateBox,
+    /// Shift+Alt+J: the typewriter effect is now off (true) or on (false)
+    Typewriter(bool),
 }
 
 impl AltOut {
@@ -112,6 +118,9 @@ impl AltOut {
             AltOut::Fps(b) => format!("Shift+Alt+F: FPS counter {}", on(b)),
             AltOut::Hotspots(b) => format!("Shift+Alt+H: hotspots {}", on(b)),
             AltOut::StateBox => "Shift+Alt+I: state box".into(),
+            AltOut::Typewriter(off) => {
+                format!("Shift+Alt+J: typewriter {}", if *off { "off" } else { "on" })
+            }
         }
     }
 }
@@ -162,6 +171,10 @@ pub fn alt_key(s: &mut Session, vk: u32, shift: bool) -> AltOut {
         (0x49, true) => {
             s.alt.msgbox = Some(state_text(s));
             AltOut::StateBox
+        }
+        (0x4a, true) => {
+            s.alt.typewriter_off = !s.alt.typewriter_off;
+            AltOut::Typewriter(s.alt.typewriter_off)
         }
         (0x43, _) => {
             let on = !s.r.w.closed_captioning();

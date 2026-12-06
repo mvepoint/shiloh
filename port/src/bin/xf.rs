@@ -160,6 +160,8 @@ struct Args {
     port_ui: bool,
     /// headless: the frames show the settings screen (H1751) over the game
     settings_screen: bool,
+    /// log view changes as well as the credit / music lines
+    trace_opening: bool,
 }
 
 fn args() -> Args {
@@ -202,6 +204,7 @@ fn args() -> Args {
         cli_settings: Vec::new(),
         port_ui: false,
         settings_screen: false,
+        trace_opening: false,
     };
     let mut en_cli = false;
     let mut it = std::env::args().skip(1);
@@ -228,6 +231,7 @@ fn args() -> Args {
                 a.cli_settings.push(("overlay", "on".into()));
             }
             "--game-cursor" => a.game_cursor = true,
+            "--trace-opening" => a.trace_opening = true,
             "--load" => a.load = Some(val().into()),
             "--steps" => a.steps = Some(val()),
             "--hyp" => a.hyp = true,
@@ -277,13 +281,15 @@ fn args() -> Args {
             "--play" => {
                 let v = val();
                 a.play = Some(
-                    u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| die("--play ASSET (hex objId)")),
+                    u32::from_str_radix(v.trim_start_matches("0x"), 16)
+                        .unwrap_or_else(|_| die("--play ASSET (hex objId)")),
                 )
             }
             "--layout" => {
                 let v = val();
                 a.layout = Some(
-                    u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| die("--layout LAYOUT (hex objId)")),
+                    u32::from_str_radix(v.trim_start_matches("0x"), 16)
+                        .unwrap_or_else(|_| die("--layout LAYOUT (hex objId)")),
                 )
             }
             "--intro" => a.start = Some(xf::front::intro::Start::Intro),
@@ -488,6 +494,7 @@ fn main() {
     s.template = xf::save::find_template(&[&a.saves, &a.data]);
     s.overlay = a.overlay;
     s.game_cursor = a.game_cursor;
+    s.trace_opening = a.trace_opening;
     if let Some(d) = &a.subtitles_dir {
         if !d.is_dir() {
             die(&format!("--subtitles-dir {}: not a directory", d.display()));
@@ -501,7 +508,9 @@ fn main() {
         None,
     );
     let en_root = (!a.en_data.is_empty()).then(|| xf::vfs::data_root_or_exit("xf: --en-data", &a.en_data));
-    for (i, (d, src)) in xf::vfs::lang_sets(&a.data, en_root.as_deref(), &mut |l| eprintln!("xf: {l}")).into_iter().enumerate() {
+    for (i, (d, src)) in
+        xf::vfs::lang_sets(&a.data, en_root.as_deref(), &mut |l| eprintln!("xf: {l}")).into_iter().enumerate()
+    {
         match xf::media::lang::EnData::open_from(&d, src) {
             Ok(o) => {
                 let (n, k, label) = (o.index.len(), o.strings.len(), o.label());
@@ -627,16 +636,27 @@ fn headless(s: &mut Session, n: usize, dir: &Path, every: u64, a: &Args, trace: 
     println!("frames {written} in {}, game time {} ms, steps run {next}/{}", dir.display(), s.now, steps.len());
     println!("views: {}", s.r.transitions.iter().map(|(v, k)| format!("{v:#x}/{k}")).collect::<Vec<_>>().join(" -> "));
     if let Some(t) = trace {
-        let want: Vec<(u32, u32)> =
-            t.iter().filter_map(|e| if let Ev::Transition { view, kind } = e.ev { Some((view, kind)) } else { None }).collect();
+        let want: Vec<(u32, u32)> = t
+            .iter()
+            .filter_map(|e| if let Ev::Transition { view, kind } = e.ev { Some((view, kind)) } else { None })
+            .collect();
         let ok = s.r.transitions == want;
         println!("trace transitions {} — {}", want.len(), if ok { "same sequence" } else { "DIFFERENT" });
         // the closed loop's posts and executed actions vs the original's, in order (fo-010 W8)
-        let tp: Vec<_> = t.iter().filter_map(|e| if let Ev::Post { msg, .. } = e.ev { Some(msg) } else { None }).collect();
-        let te: Vec<_> = t.iter().filter_map(|e| if let Ev::Exec { action, .. } = e.ev { Some(action) } else { None }).collect();
+        let tp: Vec<_> =
+            t.iter().filter_map(|e| if let Ev::Post { msg, .. } = e.ev { Some(msg) } else { None }).collect();
+        let te: Vec<_> =
+            t.iter().filter_map(|e| if let Ev::Exec { action, .. } = e.ev { Some(action) } else { None }).collect();
         let same = |a: bool| if a { "same sequence" } else { "DIFFERENT" };
-        println!("trace posts {} — {} (core {}); executed actions {} — {} (core {})", tp.len(), same(s.r.posts == tp),
-            s.r.posts.len(), te.len(), same(s.r.execs == te), s.r.execs.len());
+        println!(
+            "trace posts {} — {} (core {}); executed actions {} — {} (core {})",
+            tp.len(),
+            same(s.r.posts == tp),
+            s.r.posts.len(),
+            te.len(),
+            same(s.r.execs == te),
+            s.r.execs.len()
+        );
         println!("registrations taken from the trace: {} {:x?}", s.r.externals.len(), s.r.externals);
     }
     for l in s.r.log.iter().chain(&s.log) {
@@ -657,6 +677,11 @@ fn host_request(s: &mut Session, data: &Path, captions: Option<bool>) -> bool {
         Ok(g) => {
             let g: &'static Hdb = Box::leak(Box::new(g));
             eprintln!("xf: {} {}", if load { "load" } else { "new game from" }, path.display());
+            if load {
+                s.dossier = front::dossier::Dossier::read_beside(&path).unwrap_or_default();
+            } else {
+                s.dossier.reset();
+            }
             s.reload(g, load);
             if let Some(on) = captions {
                 s.r.set_closed_captioning(on);
@@ -728,8 +753,12 @@ mod mixer {
 /// The window's picture output: OpenGL upscaler (FSR / linear / nearest) or, when GL is not available, the SDL renderer.
 trait Present {
     fn window(&mut self) -> &mut sdl2::video::Window;
-    /// Show one 640×480 RGB frame.
-    fn show(&mut self, fb: &[u8]);
+    /// Show one 640×480 RGB frame, then `quads` (cursor, credit cards) in drawable pixels.
+    fn show(&mut self, fb: &[u8], quads: &[xf::gpu::RgbaQuad]);
+    /// The OpenGL window can draw `quads` sharp. The SDL fallback cannot.
+    fn can_overlay(&self) -> bool;
+    /// The swap waits for the display. When it does, the loop does not sleep.
+    fn vsync(&self) -> bool;
     /// A mouse position from an SDL event → a 640×480 picture pixel; `None` on the black bars.
     fn to_picture(&self, x: i32, y: i32) -> Option<(i32, i32)>;
     /// The scaling mode (settings `scale`: fsr / linear / nearest); returns the mode in use.
@@ -740,6 +769,7 @@ trait Present {
 struct GlPresent {
     up: xf::gpu::gl::Upscaler,
     mode: xf::gpu::gl::Scale,
+    vsync_on: bool,
     _ctx: sdl2::video::GLContext,
     win: sdl2::video::Window,
 }
@@ -748,10 +778,20 @@ impl Present for GlPresent {
     fn window(&mut self) -> &mut sdl2::video::Window {
         &mut self.win
     }
-    fn show(&mut self, fb: &[u8]) {
+    fn show(&mut self, fb: &[u8], quads: &[xf::gpu::RgbaQuad]) {
         self.up.upload(fb);
-        self.up.draw(0, self.win.drawable_size(), self.mode);
+        let size = self.win.drawable_size();
+        self.up.draw(0, size, self.mode);
+        for q in quads {
+            self.up.draw_rgba(0, size, q);
+        }
         self.win.gl_swap_window();
+    }
+    fn can_overlay(&self) -> bool {
+        true
+    }
+    fn vsync(&self) -> bool {
+        self.vsync_on
     }
     fn to_picture(&self, x: i32, y: i32) -> Option<(i32, i32)> {
         let (w, h) = (front::SCREEN_W as u32, front::SCREEN_H as u32);
@@ -773,12 +813,18 @@ impl Present for SdlPresent<'_> {
     fn window(&mut self) -> &mut sdl2::video::Window {
         self.canvas.window_mut()
     }
-    fn show(&mut self, fb: &[u8]) {
+    fn show(&mut self, fb: &[u8], _: &[xf::gpu::RgbaQuad]) {
         if self.tex.update(None, fb, front::SCREEN_W * 3).is_ok() {
             self.canvas.clear();
             let _ = self.canvas.copy(&self.tex, None, None);
         }
         self.canvas.present();
+    }
+    fn can_overlay(&self) -> bool {
+        false
+    }
+    fn vsync(&self) -> bool {
+        true
     }
     fn to_picture(&self, x: i32, y: i32) -> Option<(i32, i32)> {
         ((0..front::SCREEN_W as i32).contains(&x) && (0..front::SCREEN_H as i32).contains(&y)).then_some((x, y))
@@ -841,16 +887,19 @@ fn window(s: &mut Session, a: &Args) {
         let ctx = win.gl_create_context()?;
         win.gl_make_current(&ctx)?;
         xf::gpu::gl::load(|n| video.gl_get_proc_address(n) as *const _);
-        let _ = video.gl_set_swap_interval(1);
+        let vsync_on = video.gl_set_swap_interval(1).is_ok();
         let mut up = xf::gpu::gl::Upscaler::new(front::SCREEN_W as u32, front::SCREEN_H as u32)?;
         up.sharpness = a.sharpness;
         let mode = xf::gpu::gl::Scale::parse(st.cur.get("scale")).unwrap_or(a.scale);
-        Ok(GlPresent { up, mode, _ctx: ctx, win })
+        Ok(GlPresent { up, mode, vsync_on, _ctx: ctx, win })
     });
     match gl {
         Ok(mut p) => {
-            eprintln!("xf: OpenGL upscaler, scale {} (F2 cycles fsr / linear / nearest), RCAS sharpness {} stops",
-                p.mode.name(), a.sharpness);
+            eprintln!(
+                "xf: OpenGL upscaler, scale {} (F2 cycles fsr / linear / nearest), RCAS sharpness {} stops",
+                p.mode.name(),
+                a.sharpness
+            );
             run_window(s, &sdl, &mut p, a, &mut st);
         }
         Err(e) => {
@@ -905,6 +954,13 @@ fn setting_changed(key: &str, st: &mut WinSettings, s: &mut Session, out: &mut d
             }
         }
         "volume" | "pause_hidden" => {}
+        "cursor" => {
+            s.crisp_cursor = st.cur.get("cursor") != "frame" && out.can_overlay();
+            eprintln!(
+                "xf: cursor {}",
+                if s.crisp_cursor { "crisp overlay (F9 puts it back in the picture)" } else { "drawn in the picture" }
+            );
+        }
         // H956: picking a language also switches the captions on (as the web's select)
         "subs" => {
             if let Some(l) = st.cur.apply_key("subs", s) {
@@ -949,7 +1005,11 @@ enum Ptr {
 }
 
 fn button_of(b: sdl2::mouse::MouseButton) -> front::host::Button {
-    if b == sdl2::mouse::MouseButton::Left { front::host::Button::Left } else { front::host::Button::Right }
+    if b == sdl2::mouse::MouseButton::Left {
+        front::host::Button::Left
+    } else {
+        front::host::Button::Right
+    }
 }
 
 /// A pointer input to the settings screen (H1751) while it shows, else to the game (the menu screen's settings button
@@ -1107,7 +1167,10 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
     let hand = Cursor::from_system(SystemCursor::Hand).ok();
     let mut events = sdl.event_pump().unwrap_or_else(|e| die(&e));
     // sound: the session's audio cues mixed in software; no audio device (e.g. SDL_AUDIODRIVER=dummy fails) → silent
-    let mix = std::sync::Arc::new(std::sync::Mutex::new(front::host::Mix { volume: st.cur.volume() as f32 / 100.0, ..Default::default() }));
+    let mix = std::sync::Arc::new(std::sync::Mutex::new(front::host::Mix {
+        volume: st.cur.volume() as f32 / 100.0,
+        ..Default::default()
+    }));
     let _audio = sdl.audio().ok().and_then(|a| {
         let want = sdl2::audio::AudioSpecDesired { freq: Some(44100), channels: Some(2), samples: Some(1024) };
         let dev = a
@@ -1124,13 +1187,26 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
     });
     // H1794: the picture waits for the sound's output latency (the obtained buffer; the settings' "Picture delay" or
     // `--av-delay MS` override it, applied in the loop)
-    let lat = _audio.as_ref().map_or(0.0, |d| xf::front::avsync::sdl_latency_ms(d.spec().samples as u32, d.spec().freq as u32));
+    let lat = _audio
+        .as_ref()
+        .map_or(0.0, |d| xf::front::avsync::sdl_latency_ms(d.spec().samples as u32, d.spec().freq as u32));
     let auto_delay = xf::front::avsync::picture_delay_ms(lat);
     s.av_delay = a.av_delay.unwrap_or_else(|| st.cur.av_delay().unwrap_or(auto_delay));
     if _audio.is_some() {
         eprintln!("xf: sound latency ~{lat:.0} ms, picture delay {} ms (settings / --av-delay MS)", s.av_delay);
     }
     s.game_cursor = true; // H307
+    s.sharp_overlay = out.can_overlay();
+    s.crisp_cursor = st.cur.get("cursor") != "frame" && out.can_overlay();
+    eprintln!(
+        "xf: frame pacing is {} — the old 10 ms sleep after each swap is gone",
+        if out.vsync() { "vsync" } else { "a 16 ms timer (vsync was unavailable)" }
+    );
+    if s.crisp_cursor {
+        eprintln!("xf: cursor is a crisp overlay at the window's own resolution (F9, or Settings → Cursor)");
+    } else if out.can_overlay() {
+        eprintln!("xf: cursor is drawn into the picture (F9 switches to the crisp overlay)");
+    }
     // H2100: the host's Preferences the settings file keeps (written after a Save; the original's registry)
     if let Some(p) = st.cur.host_prefs() {
         s.host_prefs = p;
@@ -1177,7 +1253,12 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
     let mut pad_shape = front::host::Pointer::Arrow;
     'main: loop {
         if quit_after.is_some_and(|q| start.elapsed().as_millis() as u64 >= q) {
-            eprintln!("quit after {} ms: view {:x?}, transitions {}", start.elapsed().as_millis(), s.r.w.view, s.r.transitions.len());
+            eprintln!(
+                "quit after {} ms: view {:x?}, transitions {}",
+                start.elapsed().as_millis(),
+                s.r.w.view,
+                s.r.transitions.len()
+            );
             break;
         }
         for e in events.poll_iter() {
@@ -1209,7 +1290,9 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
             // H2410: a controller plugged in / out, the one used last is the one read
             match e {
                 Event::ControllerDeviceAdded { which, .. } => {
-                    if let Some(c) = pads.0.as_ref().and_then(|g| g.open(which).map_err(|e| eprintln!("xf: controller: {e}")).ok()) {
+                    if let Some(c) =
+                        pads.0.as_ref().and_then(|g| g.open(which).map_err(|e| eprintln!("xf: controller: {e}")).ok())
+                    {
                         eprintln!("xf: controller {} ({}): left stick pointer, A / B click, D-pad next target (F10: Controller)", c.name(), c.instance_id());
                         pads.1.push(c);
                     }
@@ -1248,6 +1331,7 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
                         | Keycode::F2
                         | Keycode::F3
                         | Keycode::F4
+                        | Keycode::F9
                         | Keycode::F10
                         | Keycode::F11,
                     ),
@@ -1262,6 +1346,10 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
                 match e {
                     Event::Quit { .. } => break 'main,
                     Event::KeyDown { keycode: Some(Keycode::Escape | Keycode::F10), .. } => ui.open = false,
+                    Event::KeyDown { keycode: Some(Keycode::F9), .. } => {
+                        st.cur.step("cursor", 1);
+                        setting_changed("cursor", st, s, out);
+                    }
                     _ => {}
                 }
                 continue;
@@ -1278,9 +1366,10 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
                     }
                     eprintln!("minimised: paused");
                 }
-                Event::Window { win_event: WindowEvent::Restored | WindowEvent::Maximized | WindowEvent::Shown, .. }
-                    if minimised =>
-                {
+                Event::Window {
+                    win_event: WindowEvent::Restored | WindowEvent::Maximized | WindowEvent::Shown,
+                    ..
+                } if minimised => {
                     minimised = false;
                     last = Instant::now();
                     if let Some(d) = &_audio {
@@ -1332,6 +1421,10 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
                     }
                 }
                 // F2 = scaling mode (fsr → linear → nearest)
+                Event::KeyDown { keycode: Some(Keycode::F9), .. } => {
+                    st.cur.step("cursor", 1);
+                    setting_changed("cursor", st, s, out);
+                }
                 Event::KeyDown { keycode: Some(Keycode::F2), .. } => {
                     st.cur.step("scale", 1);
                     setting_changed("scale", st, s, out);
@@ -1373,7 +1466,9 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
             _ => Default::default(),
         };
         let outs = match cfg {
-            Some(cfg) => pad.update(&inp, pad_dt, &cfg, &mut || if ui.open { ui.targets() } else { front::pad::targets(s) }),
+            Some(cfg) => {
+                pad.update(&inp, pad_dt, &cfg, &mut || if ui.open { ui.targets() } else { front::pad::targets(s) })
+            }
             None => pad.release_all(),
         };
         for o in outs {
@@ -1417,18 +1512,70 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
                 front::pad::draw_pointer(fb, x, y, pad_shape == front::host::Pointer::Hand);
             }
         };
+        let mouse = events.mouse_state();
+        let chrome = ui.open || s.r.menu_open || s.intro.is_some();
+        // the plates live until the swap, so the quads can borrow them
+        let mut plates: Vec<(Vec<u8>, u32, u32, i32, i32, i32, i32)> = Vec::new();
+        if out.can_overlay() {
+            let (ww, wh) = out.window().size();
+            let drawable = out.window().drawable_size();
+            if s.sharp_overlay && !chrome {
+                if let Some(p) = front::credits::plate(s) {
+                    let (x, y, w, h) = xf::gpu::picture_rect_to_drawable(
+                        p.x as f32, p.y as f32, p.w as f32, p.h as f32, drawable, 640, 480,
+                    );
+                    plates.push((p.rgba, p.w, p.h, x, y, w, h));
+                }
+            }
+            if s.crisp_cursor {
+                if let Some(sp) = front::cursor::overlay_sprite(s, chrome) {
+                    let at = if pad.driving {
+                        s.mouse
+                            .map(|(x, y)| xf::gpu::picture_to_drawable(x, y, drawable, 640, 480))
+                            .unwrap_or_else(|| xf::gpu::window_to_drawable(mouse.x(), mouse.y(), (ww, wh), drawable))
+                    } else {
+                        xf::gpu::window_to_drawable(mouse.x(), mouse.y(), (ww, wh), drawable)
+                    };
+                    let picture_h = xf::gpu::letterbox(drawable.0, drawable.1, 640, 480).h;
+                    let (x, y, w, h) = xf::gpu::cursor_dest(at, (sp.w, sp.h), (sp.hot_x, sp.hot_y), picture_h, 480);
+                    plates.push((sp.rgba, sp.w, sp.h, x, y, w, h));
+                }
+            }
+        }
+        let quads: Vec<xf::gpu::RgbaQuad> = plates
+            .iter()
+            .map(|(rgba, sw, sh, x, y, w, h)| xf::gpu::RgbaQuad {
+                rgba,
+                src_w: *sw,
+                src_h: *sh,
+                x: *x,
+                y: *y,
+                w: *w,
+                h: *h,
+            })
+            .collect();
         if ui.open {
-            let mut fb = ui.draw(&frame, &st.cur);
+            let mut fb = ui.draw_game(&frame, &st.cur, Some(s));
             pad_pointer(&mut fb, s, true);
-            out.show(&fb);
+            out.show(&fb, &quads);
         } else {
             frame = s.render();
-            let mut fb = frame.clone();
-            if s.r.menu_open {
-                front::settings::draw_menu_button(&mut fb, menu_hover);
+            let show_pad = pad.driving && !front::host::game_cursor_shown(s);
+            if s.r.menu_open || show_pad {
+                let mut fb = frame.clone();
+                if s.r.menu_open {
+                    front::settings::draw_menu_button(&mut fb, menu_hover);
+                }
+                if show_pad {
+                    pad_pointer(&mut fb, s, false);
+                }
+                out.show(&fb, &quads);
+            } else {
+                out.show(&frame, &quads);
             }
-            pad_pointer(&mut fb, s, false);
-            out.show(&fb);
+        }
+        if s.crisp_cursor && out.window().has_mouse_focus() {
+            sdl.mouse().show_cursor(false);
         }
         if title_view != s.r.w.view {
             title_view = s.r.w.view;
@@ -1438,7 +1585,13 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
         let lines = s.r.w.dbox_line_texts();
         if lines != shown_lines {
             for (i, (c, r, t)) in lines.iter().enumerate() {
-                eprintln!("dialogue line {}: {:#x} click at ({}, {}): {t}", i + 1, c, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
+                eprintln!(
+                    "dialogue line {}: {:#x} click at ({}, {}): {t}",
+                    i + 1,
+                    c,
+                    (r[0] + r[2]) / 2,
+                    (r[1] + r[3]) / 2
+                );
             }
             shown_lines = lines;
         }
@@ -1454,7 +1607,15 @@ fn run_window(s: &mut Session, sdl: &sdl2::Sdl, out: &mut dyn Present, a: &Args,
         s.log.clear();
         logged = (0, 0);
         s.r.trim_history(100_000);
-        std::thread::sleep(Duration::from_millis(10));
+        // vsync already waited in the swap. Sleeping here as well dropped the rate (about 16 ms + 10 ms)
+        // and added a frame of input lag. When the driver has no vsync, pace at 60 Hz instead.
+        if !out.vsync() {
+            let frame_end = Instant::now();
+            let budget = Duration::from_millis(16);
+            let spent = frame_end.saturating_duration_since(last);
+            if let Some(rest) = budget.checked_sub(spent) {
+                std::thread::sleep(rest);
+            }
+        }
     }
 }
-

@@ -1041,7 +1041,15 @@ impl<'a> World<'a> {
                 let typed = std::mem::take(&mut self.px.cheat);
                 if let Some(i) = texts.iter().position(|t| t.eq_ignore_ascii_case(&typed)) {
                     if let Some(&p) = self.h.exe.cheats.get(i) {
+                        // the typed code stays out of the log (it is game text); the index is enough to
+                        // check a code such as the HyperBole map button against the exe's cheat table
+                        eprintln!("xf: pda code {i} runs trigger {:#x} action list {:#x}", p.0, p.1);
                         self.do_action_list(action, p);
+                    } else {
+                        eprintln!(
+                            "xf: pda code {i} matched a line but the exe cheat table has {} entries",
+                            self.h.exe.cheats.len()
+                        );
                     }
                 }
             } else if let Some(c) = login_char(key) {

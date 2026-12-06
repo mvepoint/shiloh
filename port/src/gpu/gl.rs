@@ -124,6 +124,7 @@ const VS: &str = include_str!("../../shaders/fullscreen.vert");
 const EASU: &str = include_str!("../../shaders/fsr_easu.frag");
 const RCAS: &str = include_str!("../../shaders/fsr_rcas.frag");
 const BLIT: &str = include_str!("../../shaders/blit.frag");
+const OVERLAY: &str = include_str!("../../shaders/overlay.frag");
 
 /// The GL objects of the upscaler. Create, use and drop it with its context current.
 pub struct Upscaler {
@@ -132,9 +133,13 @@ pub struct Upscaler {
     easu: Prog,
     rcas: Prog,
     blit: Prog,
+    overlay: Prog,
     vao: GLuint,
     /// the picture (RGB8)
     src: GLuint,
+    /// the cursor / credit plate (RGBA8), resized when the sprite changes
+    ov: GLuint,
+    ov_size: (i32, i32),
     /// EASU output (RGB10_A2), resized to the letterbox rect on demand
     mid: GLuint,
     mid_size: (i32, i32),
@@ -152,6 +157,7 @@ impl Upscaler {
         let easu = Prog::new(VS, EASU).map_err(|e| format!("EASU {e}"))?;
         let rcas = Prog::new(VS, RCAS).map_err(|e| format!("RCAS {e}"))?;
         let blit = Prog::new(VS, BLIT).map_err(|e| format!("blit {e}"))?;
+        let overlay = Prog::new(VS, OVERLAY).map_err(|e| format!("overlay {e}"))?;
         unsafe {
             let mut vao = 0;
             gl::GenVertexArrays(1, &mut vao);
@@ -170,7 +176,10 @@ impl Upscaler {
             let mid = texture();
             let mut mid_fbo = 0;
             gl::GenFramebuffers(1, &mut mid_fbo);
-            for (p, name) in [(&easu, "src"), (&rcas, "src"), (&blit, "src")] {
+            let ov = texture();
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as GLint);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR as GLint);
+            for (p, name) in [(&easu, "src"), (&rcas, "src"), (&blit, "src"), (&overlay, "src")] {
                 gl::UseProgram(p.id);
                 gl::Uniform1i(p.loc(name), 0);
             }
@@ -178,7 +187,22 @@ impl Upscaler {
             if e != gl::NO_ERROR {
                 return Err(format!("GL error {e:#x} at setup"));
             }
-            Ok(Upscaler { src_w, src_h, easu, rcas, blit, vao, src, mid, mid_size: (0, 0), mid_fbo, sharpness: 0.2 })
+            Ok(Upscaler {
+                src_w,
+                src_h,
+                easu,
+                rcas,
+                blit,
+                overlay,
+                vao,
+                src,
+                ov,
+                ov_size: (0, 0),
+                mid,
+                mid_size: (0, 0),
+                mid_fbo,
+                sharpness: 0.2,
+            })
         }
     }
 
@@ -251,9 +275,50 @@ impl Upscaler {
                 gl::Uniform2f(self.blit.loc("size"), r.w as f32, r.h as f32);
                 gl::DrawArrays(gl::TRIANGLES, 0, 3);
             }
-            // (a later full-resolution overlay would be blended into the rect here)
         }
         r
+    }
+
+    /// Blend an RGBA sprite in drawable pixels (top-left origin) over the framebuffer. Sharp bilinear,
+    /// so a cursor or a credit card stays crisp when the scene went through FSR.
+    pub fn draw_rgba(&mut self, fbo: GLuint, fb_size: (u32, u32), q: &super::RgbaQuad) {
+        if q.w <= 0 || q.h <= 0 || q.src_w == 0 || q.src_h == 0 {
+            return;
+        }
+        if q.rgba.len() < (q.src_w as usize) * (q.src_h as usize) * 4 {
+            return;
+        }
+        unsafe {
+            self.ensure_ov(q.src_w as i32, q.src_h as i32);
+            gl::BindTexture(gl::TEXTURE_2D, self.ov);
+            gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+            gl::TexSubImage2D(
+                gl::TEXTURE_2D,
+                0,
+                0,
+                0,
+                q.src_w as GLsizei,
+                q.src_h as GLsizei,
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                q.rgba.as_ptr() as *const c_void,
+            );
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as GLint);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR as GLint);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            gl::Disable(gl::DEPTH_TEST);
+            let gy = fb_size.1 as i32 - q.y - q.h;
+            gl::BindFramebuffer(gl::FRAMEBUFFER, fbo);
+            gl::Viewport(q.x, gy, q.w, q.h);
+            gl::BindVertexArray(self.vao);
+            gl::UseProgram(self.overlay.id);
+            gl::Uniform2f(self.overlay.loc("origin"), q.x as f32, gy as f32);
+            gl::Uniform2f(self.overlay.loc("size"), q.w as f32, q.h as f32);
+            gl::Uniform2f(self.overlay.loc("src_size"), q.src_w as f32, q.src_h as f32);
+            gl::DrawArrays(gl::TRIANGLES, 0, 3);
+            gl::Disable(gl::BLEND);
+        }
     }
 
     unsafe fn ensure_mid(&mut self, w: i32, h: i32) {
@@ -276,13 +341,22 @@ impl Upscaler {
         gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, self.mid, 0);
         self.mid_size = (w, h);
     }
+
+    unsafe fn ensure_ov(&mut self, w: i32, h: i32) {
+        if self.ov_size == (w, h) {
+            return;
+        }
+        gl::BindTexture(gl::TEXTURE_2D, self.ov);
+        gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8 as GLint, w, h, 0, gl::RGBA, gl::UNSIGNED_BYTE, std::ptr::null());
+        self.ov_size = (w, h);
+    }
 }
 
 impl Drop for Upscaler {
     fn drop(&mut self) {
         unsafe {
             gl::DeleteFramebuffers(1, &self.mid_fbo);
-            gl::DeleteTextures(2, [self.src, self.mid].as_ptr());
+            gl::DeleteTextures(3, [self.src, self.mid, self.ov].as_ptr());
             gl::DeleteVertexArrays(1, &self.vao);
         }
     }

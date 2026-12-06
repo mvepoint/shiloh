@@ -25,6 +25,74 @@ pub fn letterbox(dst_w: u32, dst_h: u32, src_w: u32, src_h: u32) -> Rect {
     Rect { x: ((dw - w) / 2) as i32, y: ((dh - h) / 2) as i32, w: w as i32, h: h as i32 }
 }
 
+/// One RGBA image placed in drawable pixels (top-left origin), already scaled.
+#[derive(Clone, Copy, Debug)]
+pub struct RgbaQuad<'a> {
+    pub rgba: &'a [u8],
+    pub src_w: u32,
+    pub src_h: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// Window points (SDL mouse x / y) → drawable pixels, the centre of the point.
+pub fn window_to_drawable(x: i32, y: i32, win: (u32, u32), drawable: (u32, u32)) -> (f32, f32) {
+    if win.0 == 0 || win.1 == 0 {
+        return (0.0, 0.0);
+    }
+    ((x as f32 + 0.5) * drawable.0 as f32 / win.0 as f32, (y as f32 + 0.5) * drawable.1 as f32 / win.1 as f32)
+}
+
+/// A picture pixel's centre → drawable pixels (top-left origin) inside the letterbox.
+pub fn picture_to_drawable(px: i32, py: i32, drawable: (u32, u32), src_w: u32, src_h: u32) -> (f32, f32) {
+    let r = letterbox(drawable.0, drawable.1, src_w, src_h);
+    (
+        r.x as f32 + (px as f32 + 0.5) * r.w as f32 / src_w.max(1) as f32,
+        r.y as f32 + (py as f32 + 0.5) * r.h as f32 / src_h.max(1) as f32,
+    )
+}
+
+/// A picture-space rectangle (top-left, size in picture pixels) → drawable pixels. One picture pixel
+/// covers `letterbox.h / src_h` drawable pixels, so a 32×32 cursor grows with the picture and not with FSR.
+pub fn picture_rect_to_drawable(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    drawable: (u32, u32),
+    src_w: u32,
+    src_h: u32,
+) -> (i32, i32, i32, i32) {
+    let r = letterbox(drawable.0, drawable.1, src_w, src_h);
+    let sx = r.w as f32 / src_w.max(1) as f32;
+    let sy = r.h as f32 / src_h.max(1) as f32;
+    (
+        (r.x as f32 + x * sx).round() as i32,
+        (r.y as f32 + y * sy).round() as i32,
+        (w * sx).round().max(1.0) as i32,
+        (h * sy).round().max(1.0) as i32,
+    )
+}
+
+/// Where a cursor sprite's top-left goes so its hotspot sits on `at` (drawable pixels, top-left origin).
+/// `picture_h` is the letterbox height; `src_h` is the game picture height (480).
+pub fn cursor_dest(
+    at: (f32, f32),
+    sprite: (u32, u32),
+    hot: (i32, i32),
+    picture_h: i32,
+    src_h: u32,
+) -> (i32, i32, i32, i32) {
+    let scale = picture_h as f32 / src_h.max(1) as f32;
+    let w = (sprite.0 as f32 * scale).round().max(1.0) as i32;
+    let h = (sprite.1 as f32 * scale).round().max(1.0) as i32;
+    let x = (at.0 - hot.0 as f32 * scale).round() as i32;
+    let y = (at.1 - hot.1 as f32 * scale).round() as i32;
+    (x, y, w, h)
+}
+
 /// A mouse position in window coordinates (points; SDL's event x / y) → a pixel of the `src_w`×`src_h` picture shown
 /// letterboxed in the drawable. `win` is the window size in points, `drawable` its size in pixels (larger on high-DPI
 /// screens). Positions on the bars (outside the picture) → `None`.
@@ -69,6 +137,22 @@ mod tests {
         let r = letterbox(1001, 700, 640, 480);
         assert_eq!((r.w, r.h), (933, 700));
         assert_eq!(r.x, 34);
+    }
+
+    #[test]
+    fn cursor_sits_on_its_hotspot_at_2x() {
+        // letterbox of 1280×960 is the whole drawable; a picture pixel is 2 drawable pixels
+        let at = picture_to_drawable(7, 7, (1280, 960), 640, 480);
+        let (x, y, w, h) = cursor_dest(at, (32, 32), (7, 7), 960, 480);
+        assert_eq!((w, h), (64, 64));
+        // hotspot (7,7) maps back onto the drawable point the picture pixel's centre occupies
+        assert_eq!((x + 14, y + 14), (at.0.round() as i32, at.1.round() as i32));
+    }
+
+    #[test]
+    fn picture_rect_scales_with_the_letterbox() {
+        let (x, y, w, h) = picture_rect_to_drawable(20.0, 90.0, 32.0, 16.0, (1280, 960), 640, 480);
+        assert_eq!((x, y, w, h), (40, 180, 64, 32));
     }
 
     #[test]
