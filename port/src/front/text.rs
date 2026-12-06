@@ -220,7 +220,17 @@ impl Face {
 
     /// [`Face::draw_clip_rect`], pixels above `clip_top` left out too (a scrolled panel's view rect, H1810).
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_clip_box(&self, fb: &mut [u8], mut x: i32, top: i32, s: &str, c: [u8; 3], clip_top: i32, right: i32, bottom: i32) -> i32 {
+    pub fn draw_clip_box(
+        &self,
+        fb: &mut [u8],
+        mut x: i32,
+        top: i32,
+        s: &str,
+        c: [u8; 3],
+        clip_top: i32,
+        right: i32,
+        bottom: i32,
+    ) -> i32 {
         let Ok(mut g) = self.glyphs.lock() else { return x };
         let base = top + self.ascent;
         for ch in s.chars() {
@@ -232,6 +242,37 @@ impl Face {
                         let (px, py) = (gx + col as i32, gy + row as i32);
                         if py < bottom && px < right && py >= clip_top {
                             super::fill(fb, px, py, px + 1, py + 1, c);
+                        }
+                    }
+                }
+            }
+            x += if self.proportional { gl.adv } else { self.advance };
+        }
+        x
+    }
+
+    /// Draw `s` into an RGBA plate (`img_w` pixels wide, straight alpha). A darker pixel already there
+    /// is kept when its alpha is higher, so a black outline stamped first stays around a later white fill.
+    pub fn stamp(&self, img: &mut [u8], img_w: i32, mut x: i32, top: i32, s: &str, c: [u8; 3], alpha: u8) -> i32 {
+        if img_w <= 0 || alpha == 0 {
+            return x;
+        }
+        let img_h = (img.len() / (img_w as usize * 4)) as i32;
+        let Ok(mut g) = self.glyphs.lock() else { return x };
+        let base = top + self.ascent;
+        for ch in s.chars() {
+            let gl = g.entry(ch).or_insert_with(|| self.glyph(ch));
+            let (gx, gy) = (x + gl.x, base - gl.top);
+            for row in 0..gl.h {
+                for col in 0..gl.w {
+                    if gl.bits[row * gl.w + col] {
+                        let (px, py) = (gx + col as i32, gy + row as i32);
+                        if px >= 0 && py >= 0 && px < img_w && py < img_h {
+                            let o = (py as usize * img_w as usize + px as usize) * 4;
+                            if alpha >= img[o + 3] {
+                                img[o..o + 3].copy_from_slice(&c);
+                                img[o + 3] = alpha;
+                            }
                         }
                     }
                 }
@@ -302,6 +343,17 @@ pub fn courier15_bold() -> Option<&'static Face> {
     F.get_or_init(|| {
         let mut f = Face::load(&["Courier New Bold.ttf", "courbd.ttf", "Courier_New_Bold.ttf"], 15.0)?;
         f.ascent = 12;
+        Some(f)
+    })
+    .as_ref()
+}
+
+/// Arial 16 px, proportional. The opening-credit cards (H2430). None when the face is not installed.
+pub fn arial16() -> Option<&'static Face> {
+    static F: OnceLock<Option<Face>> = OnceLock::new();
+    F.get_or_init(|| {
+        let mut f = Face::load(&["Arial.ttf", "arial.ttf"], 16.0)?;
+        f.proportional = true;
         Some(f)
     })
     .as_ref()

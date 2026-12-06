@@ -15,6 +15,36 @@ const GLYPHS: &[(char, [u8; 5])] = &[
     (')', [4, 2, 2, 2, 4]), ('=', [0, 7, 0, 7, 0]), ('+', [0, 2, 7, 2, 0]), (',', [0, 0, 0, 2, 4]),
 ];
 
+/// Draw `s` into an RGBA plate (`img_w` pixels wide), the same 2× cells as [`text`].
+pub fn stamp(img: &mut [u8], img_w: i32, mut x: i32, y: i32, s: &str, c: [u8; 3], alpha: u8) -> i32 {
+    let img_h = if img_w <= 0 { 0 } else { (img.len() / (img_w as usize * 4)) as i32 };
+    for ch in s.chars() {
+        let ch = ch.to_ascii_uppercase();
+        if let Some((_, g)) = GLYPHS.iter().find(|(k, _)| *k == ch) {
+            for (row, bits) in g.iter().enumerate() {
+                for col in 0..3 {
+                    if bits & (4 >> col) != 0 {
+                        for dy in 0..2 {
+                            for dx in 0..2 {
+                                let (px, py) = (x + col * 2 + dx, y + row as i32 * 2 + dy);
+                                if px >= 0 && py >= 0 && px < img_w && py < img_h {
+                                    let o = (py as usize * img_w as usize + px as usize) * 4;
+                                    if alpha >= img[o + 3] {
+                                        img[o..o + 3].copy_from_slice(&c);
+                                        img[o + 3] = alpha;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        x += 8;
+    }
+    x
+}
+
 /// Draw `s` at (x, y) in colour `c` into a 640×480 RGB24 buffer; returns the x after the text.
 pub fn text(fb: &mut [u8], mut x: i32, y: i32, s: &str, c: [u8; 3]) -> i32 {
     for ch in s.chars() {

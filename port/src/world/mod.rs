@@ -1300,6 +1300,11 @@ pub struct Rules {
     /// so its picture is drawn there). Off: the bar stays on the first slot whichever slot is selected (bug report
     /// from the web front: "only the first save can be chosen")
     pub h2280_save_slot_bar: bool,
+    /// HYPOTHESIS H2430 (the owner's German 7-CD discs, and the call sites in the HDB): `RollHdCredits` starts the
+    /// opening-credit roller once. Later calls (Cook's other exits, the fix-up action lists) do not restart it.
+    /// The roller has no trigger-level effect: it only records the runner clock. The front draws the cards and
+    /// owns the fade clock (`front/credits.rs`). Off: `RollHdCredits` stays the H92 no-op.
+    pub h2430_opening_credits: bool,
     /// C311 (`traces/fo-266.jsonl`, `traces/fo-267.jsonl`): the in-game menu's Return applies the Preferences
     /// (its Return branch runs the routine the Load / New Game start runs too): the AI icon
     /// refreshed (taken out with the pref off, placed with it on), the captions' bars re-placed and the inventory row shown / hidden by Pref_cInventory ('V' / 'H'); and the
@@ -1529,6 +1534,7 @@ impl Rules {
             h2420_queued_keys: true,
             h1040_lbox_tint: true,
             h1420_binoc_view_swap: true,
+            h2430_opening_credits: true,
         }
     }
 
@@ -1646,6 +1652,25 @@ impl SaveKey {
     }
 }
 
+/// H2430: `RollHdCredits` has started the opening roller. `at` is the runner clock of the first call and does not
+/// move; `calls` counts every call, including the ones that did not restart the roll.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreditRoll {
+    pub at: u64,
+    pub calls: u32,
+}
+
+impl CreditRoll {
+    pub fn begin(at: u64) -> CreditRoll {
+        CreditRoll { at, calls: 1 }
+    }
+
+    /// A later `RollHdCredits`. The start time stays.
+    pub fn again(&mut self) {
+        self.calls = self.calls.saturating_add(1);
+    }
+}
+
 /// H308: a StartVideoText(text, day var, time var, flag var) request (FUN_004842b0): the text AssetRef and the three
 /// variables' values at the call; `serial` counts the calls (a new overlay each)
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1702,6 +1727,8 @@ pub struct World<'a> {
     pub dbox_drag: Option<i32>,
     /// Display record (H308): the last StartVideoText request — no trigger-level effect (H92), the front-end draws it
     pub video_text: Option<VideoText>,
+    /// H2430: the opening-credit roller, set by the first `RollHdCredits` and not restarted after that
+    pub credits_roll: Option<CreditRoll>,
     /// Display aid (H312): the runner's clock, set by `Runner::advance` (no rule reads it)
     pub clock: u64,
     /// HYPOTHESIS H550 (live play only — the window / web set it; traces, replay, e2e and tests leave it None so a
@@ -1971,6 +1998,7 @@ impl<'a> World<'a> {
             dbox_scroll: [0; 2],
             dbox_drag: None,
             video_text: None,
+            credits_roll: None,
             clock: 0,
             live_rand: None,
             lang_strings: None,
@@ -3039,6 +3067,14 @@ impl<'a> World<'a> {
         v
     }
 
+    /// H2430: the first `RollHdCredits` starts the roller at the runner clock; a later call only counts.
+    pub fn note_opening_credits(&mut self) {
+        match &mut self.credits_roll {
+            Some(r) => r.again(),
+            None => self.credits_roll = Some(CreditRoll::begin(self.clock)),
+        }
+    }
+
     /// Run an action whose condition held (interpreter FUN_00433540, switch on type & 0x7f).
     pub fn execute(&mut self, msg: Msg) {
         self.execute_msg(msg);
@@ -4054,6 +4090,8 @@ impl<'a> World<'a> {
             // timer (fo-010 139.03); the variables are rewritten only if the overlay changed them — it only reads them,
             // so no change; RollHdCredits: a native timer (fo-010 303.91). No registration / event / post between proc6
             // and the action's removal in any trace
+            // H2430: the first RollHdCredits starts the opening roller; a later call does not move `at`
+            ("RollHdCredits", _) if self.rules.h2430_opening_credits => self.note_opening_credits(),
             ("StartVideoText", &[text, day, time, flag, ..]) if self.rules.h92_native_display_procs => {
                 // H308: display record only (StartVideoText returns early when a variable argument is 0)
                 if day != 0 && time != 0 && flag != 0 {

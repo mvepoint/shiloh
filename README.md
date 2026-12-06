@@ -60,6 +60,20 @@ distributes nothing of the game.
 - Expect bugs. Where the port's behaviour differs from the original game, a report with the place in the game and
   what the original does there is very welcome.
 
+## Changes in this fork
+
+This is mvepoint's fork of [Asterber/shiloh](https://github.com/Asterber/shiloh). The license is unchanged
+(Apache-2.0 or MIT). On top of 0.3.6:
+
+- The opening credits play over the first scene. The name cards come from your copy's `XfilesC.dll` (German, on the
+  German discs) and run with `FOCredit.mus` while you keep playing. The place-and-time line types itself out at the
+  start of a scene. Shift+Alt+J turns that typing off.
+- The cursor stays sharp when the picture is scaled. F9 switches between that and the old in-picture cursor. Scene
+  scaling (FSR, linear, nearest, and the sharpness control) is unchanged. The window no longer sleeps 10 ms after
+  every frame.
+- F10 → Case file shows the three hidden scores (X-Track, Paranoia, Loss) and how they moved. It does not change
+  the game. A save keeps that history beside the `.x` file.
+
 ## Features
 
 - Native window with scaling options (AMD FidelityFX Super Resolution 1.0, linear, nearest), window or full screen,

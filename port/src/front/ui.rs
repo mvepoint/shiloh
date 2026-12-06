@@ -421,6 +421,12 @@ pub const VT_TICK_MS: u64 = 50;
 pub const VT_CHARS_PER_TICK: usize = 3;
 pub const VT_HOLD_MS: u64 = 4000;
 
+/// [`video_text_shown`], or the whole line at once when the typewriter is off (Shift+Alt+J).
+pub fn caption_shown(len: usize, elapsed: u64, typewriter: bool) -> Option<usize> {
+    let n = video_text_shown(len, elapsed)?;
+    Some(if typewriter { n } else { len })
+}
+
 pub fn video_text_shown(len: usize, elapsed: u64) -> Option<usize> {
     if elapsed < VT_POST_MS {
         return None;
@@ -439,7 +445,10 @@ pub fn draw_video_text(s: &mut Session, fb: &mut [u8]) {
     let Some(vt) = s.r.w.video_text.clone() else { return };
     let Some(t) = crate::world::devices::asset_text(&s.r.w, vt.asset) else { return };
     let full = video_text_lines(&t, vt.day, vt.time, vt.flag).join("\n");
-    let Some(n) = video_text_shown(full.chars().count(), s.now.saturating_sub(vt.at)) else { return };
+    let len = full.chars().count();
+    // Shift+Alt+J (the original's typewriter switch): the caption still appears and leaves on the same
+    // clock, but the whole line is there at once
+    let Some(n) = caption_shown(len, s.now.saturating_sub(vt.at), !s.alt.typewriter_off) else { return };
     let shown: String = full.chars().take(n).collect();
     let lines: Vec<&str> = full.split('\n').collect();
     // the object's rect is measured on the whole text (before the empty text is set): the position is fixed
@@ -467,15 +476,15 @@ pub fn draw(s: &mut Session, fb: &mut [u8]) {
     super::computer::draw(s, fb); // H570–H578: the FBI computer's texts
     super::doc::draw_documents(s, fb); // H530: XT/*.xtx document texts (journal, Bible, notes)
     super::pda::draw_note_pad(s, fb); // H624
-    // HYPOTHESIS H407 (display, not traced): the menu's full-screen layouts (save 0x14269, load 0x142ca, options 0xc24a,
-    // help 0xc51c) cover the icon bars and the dialogue box
+                                      // HYPOTHESIS H407 (display, not traced): the menu's full-screen layouts (save 0x14269, load 0x142ca, options 0xc24a,
+                                      // help 0xc51c) cover the icon bars and the dialogue box
     if !screen {
         draw_bars(s, fb);
         if !s.r.w.rules.h500_layouts_over_dbox {
             draw_dbox(s, fb);
         }
     }
-    if s.game_cursor {
+    if s.game_cursor && !s.crisp_cursor {
         draw_cursor(s, fb);
     }
 }
@@ -528,11 +537,8 @@ pub fn draw_captions(s: &mut Session, fb: &mut [u8]) {
             super::fill(fb, tl.max(0), tt, tr.min(SCREEN_W as i32), tb, c.bg);
         }
         let [bl, bt, br, _] = [c.text_box[0] + ox, c.text_box[1] + oy, c.text_box[2] + ox, c.text_box[3] + oy];
-        let rows: Vec<String> = c
-            .text
-            .split(['\r', '\n'])
-            .flat_map(|l| wrap_words(l.trim_end(), br - bl, measure))
-            .collect();
+        let rows: Vec<String> =
+            c.text.split(['\r', '\n']).flat_map(|l| wrap_words(l.trim_end(), br - bl, measure)).collect();
         for (i, row) in rows.iter().enumerate() {
             let base = bt + c.ascent + i as i32 * c.line_h;
             if base > tb {

@@ -9,8 +9,10 @@ pub mod ai;
 pub mod altkeys;
 pub mod avsync;
 pub mod computer;
+pub mod credits;
 pub mod cursor;
 pub mod doc;
+pub mod dossier;
 pub mod font;
 pub mod host;
 pub mod intro;
@@ -93,6 +95,12 @@ pub struct Session<'a> {
     pub overlay: bool,
     /// draw the game's cursor (H307) into the frame at `mouse` (the window turns it on and hides the system cursor)
     pub game_cursor: bool,
+    /// port feature: the cursor is a window-resolution overlay, not painted into this frame
+    pub crisp_cursor: bool,
+    /// port feature: credit cards are composited after the upscaler so FSR does not soften them
+    pub sharp_overlay: bool,
+    /// `--trace-opening`: also log every view change, not only the credit and music lines
+    pub trace_opening: bool,
     /// display state of the UI layers between frames (front::ui)
     pub ui: ui::UiState,
     /// the cursor shown and its frames (front::cursor, H330)
@@ -142,6 +150,10 @@ pub struct Session<'a> {
     pub av_delay: u64,
     /// H2060–H2068: the Alt hotkeys' display state (pause, state box, FPS counter; front::altkeys)
     pub alt: altkeys::AltState,
+    /// H2430: opening-credit watch (which card was logged, the loaded strings). Not game state.
+    pub opening: credits::Watch,
+    /// port feature: the three Uber scores and how they moved. Not read by the game.
+    pub dossier: dossier::Dossier,
 }
 
 /// A copy of the session for planners that branch from one runtime state (the private research planner's `search`):
@@ -175,6 +187,9 @@ impl<'a> Clone for Session<'a> {
             mouse: self.mouse,
             overlay: self.overlay,
             game_cursor: self.game_cursor,
+            crisp_cursor: self.crisp_cursor,
+            sharp_overlay: self.sharp_overlay,
+            trace_opening: self.trace_opening,
             ui: self.ui.clone(),
             cursor: self.cursor.clone(),
             subs: self.subs.clone(),
@@ -196,6 +211,8 @@ impl<'a> Clone for Session<'a> {
             data_lang: self.data_lang,
             slot_lang: self.slot_lang.clone(),
             alt: self.alt.clone(),
+            opening: self.opening.clone(),
+            dossier: self.dossier.clone(),
         }
     }
 }
@@ -276,6 +293,9 @@ impl<'a> Session<'a> {
             mouse: None,
             overlay: false,
             game_cursor: false,
+            crisp_cursor: false,
+            sharp_overlay: false,
+            trace_opening: false,
             ui: ui::UiState::default(),
             cursor: cursor::CursorState::default(),
             subs: None,
@@ -297,6 +317,8 @@ impl<'a> Session<'a> {
             data_lang,
             slot_lang: HashMap::new(),
             alt: Default::default(),
+            opening: Default::default(),
+            dossier: Default::default(),
         }
     }
 
@@ -733,6 +755,11 @@ impl<'a> Session<'a> {
                     match res {
                         Ok((p, rep)) => {
                             self.log.push(format!("saved {} ({rep:?})", p.display()));
+                            let side = dossier::Dossier::path_for(&p);
+                            match self.dossier.write_to(&side) {
+                                Ok(()) => self.log.push(format!("dossier {}", side.display())),
+                                Err(e) => self.log.push(format!("dossier {}: {e}", side.display())),
+                            }
                             self.save_host_prefs();
                             if let Some(sl) = &self.saves {
                                 self.r.w.save_names = sl.names.clone();
@@ -911,6 +938,7 @@ impl<'a> Session<'a> {
             for a in started {
                 if !self.heads.iter().any(|h| h.0 == a) {
                     self.heads.push((a, self.now));
+                    credits::Watch::on_media(self, a, self.trace_opening);
                     let off = self.r.take_start_offset(a); // H1601
                     if off > 0 {
                         self.head_off.insert(a, off);
@@ -946,6 +974,8 @@ impl<'a> Session<'a> {
                 self.loops.push((a, self.now));
             }
         }
+        credits::Watch::after_tick(self, self.trace_opening);
+        dossier::sample(self);
     }
 
     /// Nothing queued, nothing playing.
@@ -1547,6 +1577,7 @@ impl<'a> Session<'a> {
             }
             ui::draw(self, &mut fb);
         }
+        credits::paint(self, &mut fb);
         if self.overlay {
             let hover = self.mouse.and_then(|(x, y)| self.r.hit(x, y)).map(|c| c.owner);
             for c in self.r.clickables() {

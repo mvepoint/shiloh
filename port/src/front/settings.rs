@@ -147,6 +147,15 @@ pub const OPTIONS: &[Opt] = &[
         help: "NT: the Gordon's Hauling bomb goes off 120 s after the manifest",
     },
     Opt {
+        key: "cursor",
+        label: "Cursor",
+        kind: Kind::List(&[("overlay", "crisp overlay"), ("frame", "in the picture")]),
+        hint: "F9",
+        fronts: Fronts::Window,
+        web_kind: None,
+        help: "the game's cursor drawn sharp at the window's resolution, over the scaled picture",
+    },
+    Opt {
         key: "overlay",
         label: "Show hotspots",
         kind: Kind::List(ON_OFF),
@@ -245,6 +254,7 @@ impl Default for Settings {
                 d("subs", "auto"),
                 d("game_lang", "ru"),
                 d("long_timers", "wine"),
+                d("cursor", "overlay"),
                 d("overlay", "off"),
                 d("pause_hidden", "on"),
                 d("pad", "free"),
@@ -383,7 +393,8 @@ impl Settings {
     }
 
     pub fn to_text(&self) -> String {
-        let mut out = String::from("# The X-Files port: player settings (the in-game settings screen writes this file)\n");
+        let mut out =
+            String::from("# The X-Files port: player settings (the in-game settings screen writes this file)\n");
         for (k, v) in &self.vals {
             out += &format!("{k} = {v}\n");
         }
@@ -456,7 +467,9 @@ impl Settings {
             "captions" => {
                 let on = self.captions().unwrap_or_else(|| s.r.w.closed_captioning());
                 s.r.set_closed_captioning(on);
-                let why = if on && s.no_subtitles(&crate::media::subs::packs_in(crate::media::pcmcache::dir().as_deref())) {
+                let why = if on
+                    && s.no_subtitles(&crate::media::subs::packs_in(crate::media::pcmcache::dir().as_deref()))
+                {
                     " (H2323 / H2375: the German / French movies carry no subtitles of their own, only a few English \
                      sound-effect captions; English subtitles need an English pack, xf-prep --en-subs, or an English \
                      copy, --en-data)"
@@ -594,7 +607,8 @@ pub fn draw_menu_button(fb: &mut [u8], hover: bool) {
 }
 
 /// H2060: one line of the Alt hotkeys under the options (front::altkeys)
-pub const ALT_HELP: &str = "Alt: 0-9 volume, A/M/R/T/V prefs, C captions, P pause, S save, X exit; Shift+Alt: F fps, H spots, I state";
+pub const ALT_HELP: &str =
+    "Alt: 0-9 volume, A/M/R/T/V prefs, C captions, P pause, S save, X exit; Shift+Alt: F fps, H spots, I state";
 
 const PANEL: [i32; 4] = [36, 16, 604, 464];
 const ROW0: i32 = 52;
@@ -603,10 +617,12 @@ const VAL_X: i32 = 250;
 const VAL_W: i32 = 210;
 const HINT_X: i32 = 540;
 const CLOSE: [i32; 4] = [520, 24, 596, 44];
-/// the scale preview: a crop of the frame, 3× nearest | 3× linear
-const PREVIEW_Y: i32 = 314;
+/// the scale preview: a crop of the frame, 2× nearest | 2× linear (2× so the cursor row still fits above it)
+const PREVIEW_Y: i32 = 336;
 const CROP: (usize, usize) = (80, 48);
-const ZOOM: usize = 3;
+const ZOOM: usize = 2;
+/// "Case file" on the title row, left of Close
+const CASE_BTN: [i32; 4] = [392, 24, 508, 44];
 
 const BG: [u8; 3] = [10, 16, 20];
 const LINE: [u8; 3] = [40, 70, 90];
@@ -682,6 +698,8 @@ pub struct SettingsUi {
     /// H2380: the labels of data-dependent values ([`choice_labels`]); others: the option's own
     pub labels: Vec<(&'static str, Vec<(&'static str, String)>)>,
     pub hover: Option<(i32, i32)>,
+    /// the read-only Uber dossier, instead of the option rows
+    pub case_file: bool,
     /// the volume bar is being dragged
     drag: bool,
 }
@@ -722,6 +740,8 @@ impl SettingsUi {
     /// Something clickable is under (x, y) (the host shows a hand pointer).
     pub fn clickable(&self, x: i32, y: i32) -> bool {
         inside(CLOSE, x, y)
+            || inside(CASE_BTN, x, y)
+            || self.case_file && super::dossier::back_at(x, y)
             || self.rows().iter().any(|r| inside(r.2, x, y) || inside(r.3, x, y) || inside(r.4, x, y))
     }
 
@@ -754,7 +774,18 @@ impl SettingsUi {
     pub fn click(&mut self, x: i32, y: i32, set: &mut Settings) -> Option<UiClick> {
         if inside(CLOSE, x, y) || !inside(PANEL, x, y) {
             self.open = false;
+            self.case_file = false;
             return Some(UiClick::Close);
+        }
+        if self.case_file {
+            if super::dossier::back_at(x, y) {
+                self.case_file = false;
+            }
+            return None;
+        }
+        if inside(CASE_BTN, x, y) {
+            self.case_file = true;
+            return None;
         }
         for (o, _, prev, next, val) in self.rows() {
             let dir = if inside(prev, x, y) {
@@ -780,14 +811,29 @@ impl SettingsUi {
     /// The screen: `frame` (the paused game) dimmed, the panel with every window option, its hotkey hint, and the scale
     /// preview (H1752: a crop of `frame` around the pointer's last point, 3× pixelated next to 3× smooth).
     pub fn draw(&self, frame: &[u8], set: &Settings) -> Vec<u8> {
+        self.draw_game(frame, set, None)
+    }
+
+    /// [`draw`], and the case-file page when that page is open (`game` supplies the scores).
+    pub fn draw_game(&self, frame: &[u8], set: &Settings, game: Option<&Session>) -> Vec<u8> {
         let mut fb: Vec<u8> = frame.iter().map(|&c| c / 4).collect();
+        if self.case_file {
+            if let Some(s) = game {
+                let back = self.hover.is_some_and(|(x, y)| super::dossier::back_at(x, y));
+                super::dossier::draw(&mut fb, s, back);
+            }
+            return fb;
+        }
         fill(&mut fb, PANEL[0], PANEL[1], PANEL[2], PANEL[3], BG);
         rect(&mut fb, PANEL[0], PANEL[1], PANEL[2] - 1, PANEL[3] - 1, LINE);
         label(&mut fb, PANEL[0] + 16, PANEL[1] + 10, "PORT SETTINGS", ACCENT);
-        label(&mut fb, PANEL[0] + 150, PANEL[1] + 10, "F10 / Esc: close, changes are saved", DIM);
+        label(&mut fb, PANEL[0] + 148, PANEL[1] + 10, "F10 / Esc closes", DIM);
         let hc = self.hover.is_some_and(|(x, y)| inside(CLOSE, x, y));
         rect(&mut fb, CLOSE[0], CLOSE[1], CLOSE[2] - 1, CLOSE[3] - 1, if hc { ACCENT } else { LINE });
         label(&mut fb, CLOSE[0] + 20, CLOSE[1] + 4, "Close", if hc { ACCENT } else { FG });
+        let cc = self.hover.is_some_and(|(x, y)| inside(CASE_BTN, x, y));
+        rect(&mut fb, CASE_BTN[0], CASE_BTN[1], CASE_BTN[2] - 1, CASE_BTN[3] - 1, if cc { ACCENT } else { LINE });
+        label(&mut fb, CASE_BTN[0] + 8, CASE_BTN[1] + 4, "Case file", if cc { ACCENT } else { FG });
         let mut help: Option<String> = None;
         let rows = self.rows();
         for &(o, row, prev, next, val) in &rows {
@@ -823,7 +869,13 @@ impl SettingsUi {
             }
         }
         let ly = ROW0 + rows.len() as i32 * ROW_H + 6;
-        label(&mut fb, PANEL[0] + 16, ly, help.as_deref().unwrap_or("Hotkeys at the right also work in the game."), DIM);
+        label(
+            &mut fb,
+            PANEL[0] + 16,
+            ly,
+            help.as_deref().unwrap_or("Hotkeys at the right also work in the game."),
+            DIM,
+        );
         // H2060: the original's Alt hotkeys (front::altkeys)
         label(&mut fb, PANEL[0] + 16, ly + 14, ALT_HELP, DIM);
         // the scale preview
@@ -832,7 +884,13 @@ impl SettingsUi {
         let gap = 24;
         let x0 = (SCREEN_W as i32 - (2 * zw as i32 + gap)) / 2;
         label(&mut fb, x0, PREVIEW_Y - 18, "pixelated", if set.get("scale") == "nearest" { ACCENT } else { DIM });
-        label(&mut fb, x0 + zw as i32 + gap, PREVIEW_Y - 18, "smooth", if set.get("scale") != "nearest" { ACCENT } else { DIM });
+        label(
+            &mut fb,
+            x0 + zw as i32 + gap,
+            PREVIEW_Y - 18,
+            "smooth",
+            if set.get("scale") != "nearest" { ACCENT } else { DIM },
+        );
         let (cx, cy) = crop_origin(self.focus);
         let crop = crop_rgb(frame, cx, cy, cw, ch);
         put(&mut fb, x0, PREVIEW_Y, &zoom_nearest(&crop, cw, ch, ZOOM), zw, zh);
@@ -962,7 +1020,9 @@ mod tests {
         let short = "French (XFILES1.mdf, Francais)";
         assert_eq!(fit_label(full, label_width(short)), short);
         let cut = fit_label(full, label_width("French (XF"));
-        assert!(cut.starts_with("French") && cut.ends_with('\u{2026}') && label_width(&cut) <= label_width("French (XF"));
+        assert!(
+            cut.starts_with("French") && cut.ends_with('\u{2026}') && label_width(&cut) <= label_width("French (XF")
+        );
     }
 
     #[test]

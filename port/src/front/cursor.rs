@@ -189,8 +189,11 @@ pub fn frame_at(durations: &[u32], t: u64) -> usize {
 /// H331: a Win32 cursor resource of XFiles.exe (32×32 entry, as a 32×32 system metric picks)
 fn win_cursor(s: &mut Session, group: u32) -> Option<WinCursor> {
     if !s.cursor.win.contains_key(&group) {
-        let c =
-            s.lib.find("XFiles.exe").and_then(|p| crate::io::read(p).ok()).and_then(|d| crate::pe::cursor(&d, group, 32));
+        let c = s
+            .lib
+            .find("XFiles.exe")
+            .and_then(|p| crate::io::read(p).ok())
+            .and_then(|d| crate::pe::cursor(&d, group, 32));
         s.cursor.win.insert(group, c.or_else(|| (group == WIN_CROSSHAIR).then(builtin_crosshair)));
     }
     s.cursor.win[&group].clone()
@@ -234,6 +237,90 @@ fn draw_win(fb: &mut [u8], x: i32, y: i32, c: &WinCursor) {
             }
         }
     }
+}
+
+/// The cursor as an RGBA sprite (straight alpha) plus its hotspot, for a window-resolution overlay.
+#[derive(Clone, Debug)]
+pub struct Sprite {
+    pub rgba: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    pub hot_x: i32,
+    pub hot_y: i32,
+}
+
+/// The sprite to draw over the upscaled picture. `chrome` is the menu, the intro or the settings screen,
+/// where the original shows the system pointer and this port shows the same crosshair as the game.
+pub fn overlay_sprite(s: &mut Session, chrome: bool) -> Option<Sprite> {
+    if chrome {
+        return win_sprite(s, WIN_CROSSHAIR);
+    }
+    let sh = shape(s)?;
+    let since = match s.cursor.current {
+        Some((c, t)) if c == sh => t,
+        _ => {
+            s.cursor.current = Some((sh, s.now));
+            s.now
+        }
+    };
+    match sh {
+        Shape::Win(g) => win_sprite(s, g),
+        Shape::Game(id) => game_sprite(s, id, s.now.saturating_sub(since)),
+    }
+}
+
+fn win_sprite(s: &mut Session, group: u32) -> Option<Sprite> {
+    let c = win_cursor(s, group)?;
+    let mut rgba = vec![0u8; c.width * c.height * 4];
+    for py in 0..c.height {
+        for px in 0..c.width {
+            let i = py * c.width + px;
+            let o = i * 4;
+            match (c.and[i], c.xor[i]) {
+                (true, false) => {}
+                (true, true) => {
+                    rgba[o..o + 3].fill(255);
+                    rgba[o + 3] = 255;
+                }
+                (false, white) => {
+                    rgba[o..o + 3].fill(if white { 255 } else { 0 });
+                    rgba[o + 3] = 255;
+                }
+            }
+        }
+    }
+    Some(Sprite { rgba, w: c.width as u32, h: c.height as u32, hot_x: c.hot.0, hot_y: c.hot.1 })
+}
+
+fn game_sprite(s: &mut Session, id: u32, age: u64) -> Option<Sprite> {
+    let rec = s.r.w.h.read(class::CURSOR, id)?;
+    let hot = match rec.field("hotPoint") {
+        Some(crate::hdb::Value::Point(p)) => (p[0] as i32, p[1] as i32),
+        _ => (0, 0),
+    };
+    let frames = frames(s, id);
+    let durations: Vec<u32> = frames.iter().map(|f| f.ms).collect();
+    let pic = &frames.get(frame_at(&durations, age))?.pic;
+    let mut rgba = vec![0u8; pic.width * pic.height * 4];
+    for py in 0..pic.height {
+        for px in 0..pic.width {
+            let so = (py * pic.width + px) * 3;
+            let rgb = [pic.rgb[so], pic.rgb[so + 1], pic.rgb[so + 2]];
+            let keyed = rgb == super::KEY;
+            let a = match &pic.alpha {
+                Some(al) if !keyed => al[py * pic.width + px],
+                _ if keyed => 0,
+                _ => 255,
+            };
+            if a == 0 {
+                continue;
+            }
+            let o = (py * pic.width + px) * 4;
+            rgba[o..o + 3].copy_from_slice(&rgb);
+            rgba[o + 3] = a;
+        }
+    }
+    Some(Sprite { rgba, w: pic.width as u32, h: pic.height as u32, hot_x: hot.0, hot_y: hot.1 })
 }
 
 /// Draw the cursor for the pointer (H307 / H330 / H331); the animation clock is `Session::now`.

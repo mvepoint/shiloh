@@ -311,6 +311,11 @@ fn host_request(st: &mut State) {
         Ok(g) => {
             let g: &'static Hdb = Box::leak(Box::new(g));
             log(&format!("{} {}", if load { "load" } else { "new game from" }, path.display()), 0);
+            if load {
+                st.s.dossier = xf::front::dossier::Dossier::read_beside(&path).unwrap_or_default();
+            } else {
+                st.s.dossier.reset();
+            }
             st.s.reload(g, load);
             if let Some(on) = st.set.captions() {
                 st.s.r.set_closed_captioning(on);

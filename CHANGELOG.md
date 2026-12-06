@@ -2,6 +2,14 @@
 
 Each release has a section `## X.Y.Z`; `tools/release/release.sh` takes the release notes from it.
 
+## Changes in this fork
+
+This fork (mvepoint/shiloh) keeps the Apache-2.0 / MIT license of Asterber/shiloh and adds:
+
+- Opening credits. After Cook's first line, the first emotion-icon click runs `RollHdCredits`. The cards are string ids 1–27 of `XfilesC.dll` (German text on the German discs), faded across `FOCredit.mus`. The location caption ("FBI FIELD OFFICE, SEATTLE", 2 April 1996, 9:14) types itself out; Shift+Alt+J shows it whole. The terminal logs each step so the timing can be checked on a real install.
+- The game cursor is drawn sharp at the window's own resolution, over the scaled picture. F9 or Settings → Cursor puts it back inside the picture. The old 10 ms sleep after every frame is gone; the window waits on vsync.
+- Settings (F10) → Case file shows the three Uber scores (X-Track, Paranoia, Loss) and how they changed. It is read-only. The history is saved next to a save as `<name>.x.dossier`.
+
 ## 0.3.6
 
 - Fast typing no longer repeats the last key in save names, and pressing `-` once no longer enters `--` (#5, Alexbeav).

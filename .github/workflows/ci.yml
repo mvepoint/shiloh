@@ -86,6 +86,13 @@ jobs:
             port/web -> target
       - if: runner.os == 'Linux' && matrix.platform != 'web'
         run: sudo sh .github/scripts/linux-deps.sh
-      # the same script as the release, with the SDL2-bundled feature; the archive is not kept
+      # the same script as the release, with the SDL2-bundled feature
       - shell: bash
         run: bash .github/scripts/package.sh ci "${{ matrix.platform }}" ${{ matrix.targets }}
+      # the macOS archive is kept so a pull request can be installed on Apple Silicon without a local build
+      - if: matrix.platform == 'macos-arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: shiloh-macos-arm64
+          path: dist/*
+          if-no-files-found: error

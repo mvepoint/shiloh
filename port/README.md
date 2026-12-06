@@ -14,8 +14,10 @@ fonts exist only inside its `Setup.exe`: the port reads them out of the installe
 
 **Settings:** F10 in the window (or "Port settings" under Quit on the game's menu screen) opens the port's settings
 screen over the paused game: scaling (with a pixelated / smooth preview of the current picture), window size, full
-screen, volume, subtitles, subtitle language, game language, long timers, hotspots, pause when minimised — mouse-driven,
-each with its hotkey (F1 / F2 / F3 / F11). They are kept in `~/Library/Application Support/xf-port/settings.txt`
+screen, volume, subtitles, subtitle language, game language, long timers, cursor (F9: crisp overlay or drawn in the
+picture), hotspots, pause when minimised — mouse-driven,
+each with its hotkey (F1 / F2 / F3 / F9 / F11). **Case file** on that screen shows the three Uber scores and their
+history; it changes nothing in the game. They are kept in `~/Library/Application Support/xf-port/settings.txt`
 (macOS), `~/.config/xf-port/settings.txt` (Linux), `%APPDATA%\xf-port\settings.txt` (Windows), or `XF_CONFIG` /
 `--config FILE`; `--no-config` uses none. Command-line flags override the file for that run. The file's `data = …`
 line is where the game data was last found (a dropped path, a copy next to the program, the dialog's choice; a path
